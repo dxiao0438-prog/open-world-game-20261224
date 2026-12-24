@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ember Coast — Open World</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0b1d2a;font-family:system-ui,Segoe UI,Arial,sans-serif}
+#wrap{position:fixed;inset:0}canvas{display:block;width:100%;height:100%;touch-action:none}
+#hud{position:absolute;left:14px;top:12px;color:#fff;text-shadow:0 2px 6px #0009;pointer-events:none}
+#hud h1{font-size:22px;margin:0;letter-spacing:.5px}
+#quest{margin-top:6px;background:#0008;border:1px solid #ffffff44;border-radius:10px;padding:8px 12px;max-width:340px;font-size:14px;line-height:1.45}
+#quest b{color:#ffd166}#bar{height:8px;background:#fff3;border-radius:99px;margin-top:7px;overflow:hidden}
+#fill{height:100%;width:0;background:linear-gradient(90deg,#ffd166,#ff8c42);transition:width .3s}
+#keys{position:absolute;right:14px;top:12px;color:#fffd;background:#0007;border-radius:10px;padding:8px 11px;font-size:12.5px;line-height:1.6;pointer-events:none}
+#toast{position:absolute;left:50%;bottom:96px;transform:translateX(-50%);background:#102a3add;color:#ffe9b0;border:1px solid #ffd16688;
+padding:10px 18px;border-radius:99px;font-size:15px;opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap}
+#stick{position:absolute;left:26px;bottom:26px;width:118px;height:118px;border-radius:50%;background:#ffffff18;border:2px solid #ffffff55;display:none}
+#nub{position:absolute;left:39px;top:39px;width:40px;height:40px;border-radius:50%;background:#ffffffaa}
+.btn{position:absolute;right:26px;width:64px;height:64px;border-radius:50%;background:#ffd166cc;border:2px solid #fff8;
+font-weight:800;color:#5a3400;display:none;align-items:center;justify-content:center;font-size:15px;user-select:none}
+#btnE{bottom:104px}#btnShift{bottom:26px;background:#7fd4ffcc;color:#06344d}
+@media(pointer:coarse){#stick{display:block}.btn{display:flex}#keys{display:none}}
+</style></head><body><div id="wrap">
+<canvas id="c"></canvas>
+<div id="hud"><h1>🔥 Ember Coast</h1><div id="quest"></div></div>
+<div id="keys">WASD / Arrows — move<br>Shift — sprint &nbsp; E — ride / talk<br>M — big map &nbsp; Follow the gold beacon</div>
+<div id="toast"></div><div id="stick"><div id="nub"></div></div>
+<div class="btn" id="btnE">E</div><div class="btn" id="btnShift">RUN</div>
+</div>
+<script>
+"use strict";
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W=0,H=0,DPR=1;
+function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;
+cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);}
+addEventListener('resize',resize);resize();
+
+// ---------- world ----------
+const WORLD={w:3200,h:2400};
+const rand=(a,b)=>a+Math.random()*(b-a);
+// deterministic scatter so the world looks designed, not random soup
+let seed=20261224; const srnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;};
+const trees=[],rocks=[],flowers=[],houses=[];
+for(let i=0;i<520;i++){const x=srnd()*WORLD.w,y=srnd()*WORLD.h;
+ if(x>250&&y>250&&x<2950&&y<2150)trees.push({x,y,s:.7+srnd()*.9,hue:srnd()});}
+for(let i=0;i<140;i++)rocks.push({x:srnd()*WORLD.w,y:srnd()*WORLD.h,s:.6+srnd()*1.3});
+for(let i=0;i<420;i++)flowers.push({x:srnd()*WORLD.w,y:srnd()*WORLD.h,c:['#ffd166','#ff8fab','#cdb4db','#ffffff'][i%4]});
+// village of Emberfall
+const village={x:760,y:1500};
+for(let i=0;i<14;i++){const a=i/14*Math.PI*2,r=120+srnd()*190;
+ houses.push({x:village.x+Math.cos(a)*r,y:village.y+Math.sin(a)*r*.72,w:64+srnd()*36,h:52+srnd()*26,
+ roof:['#b5523c','#8c4a2f','#a63d40','#6d597a'][i%4]});}
+const landmarks=[
+ {id:'village',name:'Emberfall Village',x:760,y:1500,icon:'🏠'},
+ {id:'lighthouse',name:'Sunspill Lighthouse',x:420,y:420,icon:'🗼'},
+ {id:'windmill',name:'Old Windmill',x:1650,y:1050,icon:'🌾'},
+ {id:'falls',name:'Mirror Falls',x:2350,y:620,icon:'💧'},
+ {id:'peak',name:'Ember Peak',x:2720,y:1750,icon:'⛰️'},
+ {id:'harbor',name:'Gull Harbor',x:1150,y:2050,icon:'⚓'},
+ {id:'ruin',name:'Sunken Ruins',x:2050,y:1650,icon:'🏛️'},
+ {id:'grove',name:'Firefly Grove',x:1450,y:480,icon:'✨'}];
+const roads=[[760,1500,1150,2050],[760,1500,420,420],[760,1500,1650,1050],
+ [1650,1050,2350,620],[1650,1050,2050,1650],[2050,1650,2720,1750],[1650,1050,1450,480]];
+const npcs=[
+ {name:'Mara the Baker',x:820,y:1440,color:'#ff8fab',line:'Fresh ember-buns! Take one for the road, traveler.'},
+ {name:'Old Finn',x:1180,y:2000,color:'#7fd4ff',line:'The tide took my lucky hook. The falls might know where.'},
+ {name:'Wren',x:1500,y:520,color:'#b8f1cc',line:'Fireflies gather where the grove hums. Listen closely.'},
+ {name:'Captain Sol',x:430,y:500,color:'#ffd166',line:'From my light you can see the whole coast. Climb, if you dare.'}];
+const shards=[]; // collectible ember shards
+landmarks.forEach((L,i)=>{for(let k=0;k<3;k++)
+ shards.push({x:L.x+Math.cos(i*2+k*2.1)*150,y:L.y+Math.sin(i*2+k*2.1)*120,got:false});});
+
+// ---------- quests ----------
+const quests=[
+ {title:'A Warm Welcome',text:'Talk to Mara the Baker in Emberfall Village (press E).',target:()=>npcs[0],done:()=>flags.talkedMara},
+ {title:'Light the Coast',text:'Ride or walk to Sunspill Lighthouse, northwest.',target:()=>landmarks[1],done:()=>near(landmarks[1],130)},
+ {title:'Shard Hunter',text:'Collect 6 Ember Shards scattered near landmarks.',target:null,done:()=>shardsGot>=6},
+ {title:'Mirror Falls',text:'Follow the road east to Mirror Falls.',target:()=>landmarks[3],done:()=>near(landmarks[3],140)},
+ {title:'Summit of Embers',text:'Reach Ember Peak in the far southeast. The cart helps!',target:()=>landmarks[4],done:()=>near(landmarks[4],150)},
+ {title:'Legend of the Coast',text:'Free-roam! Collect every shard and visit all 8 landmarks.',target:null,done:()=>false}];
+let qi=0,shardsGot=0;const flags={talkedMara:false};const visited=new Set(['village']);
+
+// ---------- player & vehicle ----------
+const player={x:760,y:1580,vx:0,vy:0,dir:1,walk:0,speed:235};
+const cart={x:900,y:1620,angle:0,speed:0,riding:false}; // ember cart vehicle
+const keys={};let joy={x:0,y:0},touchRun=false,bigMap=false;
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(e.key.toLowerCase()==='e')interact();
+ if(e.key.toLowerCase()==='m')bigMap=!bigMap;});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+function near(o,r){return Math.hypot(player.x-o.x,player.y-o.y)<r;}
+let toastT=0;
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.opacity=1;
+ clearTimeout(toastT);toastT=setTimeout(()=>t.style.opacity=0,3400);}
+function interact(){
+ if(cart.riding){cart.riding=false;player.x=cart.x+44;player.y=cart.y+10;toast('You hop off the Ember Cart.');return;}
+ if(Math.hypot(player.x-cart.x,player.y-cart.y)<80){cart.riding=true;toast('Riding the Ember Cart — Shift for boost!');return;}
+ for(const n of npcs)if(Math.hypot(player.x-n.x,player.y-n.y)<85){
+   toast(n.name+': “'+n.line+'”');if(n===npcs[0])flags.talkedMara=true;return;}
+ toast('Nothing here — follow the gold beacon.');}
+// touch joystick
+const stick=document.getElementById('stick'),nub=document.getElementById('nub');let stickId=null;
+stick.addEventListener('touchstart',e=>{stickId=e.changedTouches[0].identifier;},{passive:true});
+addEventListener('touchmove',e=>{for(const t of e.changedTouches)if(t.identifier===stickId){
+ const r=stick.getBoundingClientRect(),dx=t.clientX-(r.left+59),dy=t.clientY-(r.top+59);
+ const m=Math.min(1,Math.hypot(dx,dy)/44),a=Math.atan2(dy,dx);
+ joy.x=Math.cos(a)*m;joy.y=Math.sin(a)*m;
+ nub.style.left=39+joy.x*36+'px';nub.style.top=39+joy.y*36+'px';}},{passive:true});
+addEventListener('touchend',e=>{for(const t of e.changedTouches)if(t.identifier===stickId){
+ stickId=null;joy={x:0,y:0};nub.style.left='39px';nub.style.top='39px';}});
+document.getElementById('btnE').addEventListener('touchstart',e=>{e.preventDefault();interact();});
+const bs=document.getElementById('btnShift');
+bs.addEventListener('touchstart',e=>{e.preventDefault();touchRun=true;});
+bs.addEventListener('touchend',()=>touchRun=false);
+
+// ---------- drawing helpers ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function drawGround(cam){
+ // sea
+ ctx.fillStyle='#1d6f8e';ctx.fillRect(0,0,W,H);
+ ctx.fillStyle='#2a86a8';
+ for(let i=0;i<40;i++){const x=(i*173-cam.x*.4)%W,y=(i*97-cam.y*.4)%H;
+  ctx.fillRect((x+W)%W,(y+H)%H,46,3);}
+ ctx.save();ctx.translate(-cam.x,-cam.y);
+ // island body with soft coast
+ ctx.fillStyle='#e8d29a';rr(120,120,WORLD.w-240,WORLD.h-240,260);ctx.fill();
+ ctx.fillStyle='#79b473';rr(210,210,WORLD.w-420,WORLD.h-420,220);ctx.fill();
+ // biome patches
+ const patch=(x,y,rx,ry,c)=>{ctx.fillStyle=c;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,7);ctx.fill();};
+ patch(1500,520,620,330,'#5da463');       // firefly forest
+ patch(2620,1720,520,430,'#cfd8dc');      // snowy peak slopes
+ patch(2350,700,430,300,'#8fd0c5');       // falls basin
+ patch(760,1500,520,380,'#a8c686');       // village meadow
+ patch(1150,2080,460,240,'#e8d29a');      // harbor sand
+ // lake + river to falls
+ ctx.fillStyle='#3fa7c4';ctx.beginPath();ctx.ellipse(2350,640,300,170,0,0,7);ctx.fill();
+ ctx.strokeStyle='#3fa7c4';ctx.lineWidth=34;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(2350,640);ctx.quadraticCurveTo(2050,1050,1900,1500);
+ ctx.quadraticCurveTo(1800,1900,1500,2150);ctx.stroke();
+ // roads
+ ctx.strokeStyle='#c9a86a';ctx.lineWidth=30;
+ for(const r of roads){ctx.beginPath();ctx.moveTo(r[0],r[1]);
+  ctx.quadraticCurveTo((r[0]+r[2])/2+60,(r[1]+r[3])/2-40,r[2],r[3]);ctx.stroke();}
+ ctx.strokeStyle='#e3c98f';ctx.lineWidth=4;ctx.setLineDash([16,20]);
+ for(const r of roads){ctx.beginPath();ctx.moveTo(r[0],r[1]);
+  ctx.quadraticCurveTo((r[0]+r[2])/2+60,(r[1]+r[3])/2-40,r[2],r[3]);ctx.stroke();}
+ ctx.setLineDash([]);
+ for(const f of flowers){ctx.fillStyle=f.c;ctx.beginPath();ctx.arc(f.x,f.y,3.4,0,7);ctx.fill();}
+ ctx.restore();}
+function drawTree(t){ctx.fillStyle='#6d4c2f';ctx.fillRect(t.x-4*t.s,t.y,8*t.s,20*t.s);
+ ctx.fillStyle=t.hue>.82?'#e5989b':(t.hue>.5?'#2e7d4f':'#3f9d63');
+ ctx.beginPath();ctx.arc(t.x,t.y-16*t.s,24*t.s,0,7);ctx.arc(t.x-16*t.s,t.y-4*t.s,17*t.s,0,7);
+ ctx.arc(t.x+16*t.s,t.y-4*t.s,17*t.s,0,7);ctx.fill();
+ ctx.fillStyle='#ffffff33';ctx.beginPath();ctx.arc(t.x-8*t.s,t.y-24*t.s,9*t.s,0,7);ctx.fill();}
+function drawHouse(h){ctx.fillStyle='#0003';rr(h.x-h.w/2+5,h.y-h.h/2+8,h.w,h.h,8);ctx.fill();
+ ctx.fillStyle='#f4e3c1';rr(h.x-h.w/2,h.y-h.h/2,h.w,h.h,6);ctx.fill();
+ ctx.fillStyle=h.roof;ctx.beginPath();ctx.moveTo(h.x-h.w/2-8,h.y-h.h/2+6);
+ ctx.lineTo(h.x,h.y-h.h/2-30);ctx.lineTo(h.x+h.w/2+8,h.y-h.h/2+6);ctx.closePath();ctx.fill();
+ ctx.fillStyle='#7a4a21';ctx.fillRect(h.x-8,h.y+2,16,h.h/2-2);
+ ctx.fillStyle='#ffe9a8';ctx.fillRect(h.x-h.w/2+10,h.y-8,13,13);ctx.fillRect(h.x+h.w/2-23,h.y-8,13,13);}
+function drawLandmark(L,t){
+ ctx.save();ctx.translate(L.x,L.y);
+ if(L.id==='lighthouse'){ctx.fillStyle='#f5f5f5';ctx.fillRect(-17,-118,34,118);
+  ctx.fillStyle='#d64545';ctx.fillRect(-17,-96,34,20);ctx.fillRect(-17,-56,34,20);
+  ctx.fillStyle='#333';ctx.fillRect(-12,-140,24,24);
+  const g=ctx.createRadialGradient(0,-128,4,0,-128,190);
+  g.addColorStop(0,'rgba(255,240,170,.75)');g.addColorStop(1,'rgba(255,240,170,0)');
+  ctx.fillStyle=g;ctx.beginPath();ctx.moveTo(0,-128);
+  ctx.arc(0,-128,190,t*.7,t*.7+.5);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#ffeeb0';ctx.beginPath();ctx.arc(0,-128,11,0,7);ctx.fill();}
+ else if(L.id==='windmill'){ctx.fillStyle='#e8dcc3';ctx.beginPath();
+  ctx.moveTo(-30,0);ctx.lineTo(-16,-104);ctx.lineTo(16,-104);ctx.lineTo(30,0);ctx.fill();
+  ctx.fillStyle='#8c4a2f';ctx.beginPath();ctx.moveTo(-22,-104);ctx.lineTo(0,-136);ctx.lineTo(22,-104);ctx.fill();
+  ctx.strokeStyle='#fff8e7';ctx.lineWidth=9;ctx.lineCap='round';
+  for(let i=0;i<4;i++){const a=t*.55+i*Math.PI/2;ctx.beginPath();ctx.moveTo(0,-96);
+   ctx.lineTo(Math.cos(a)*72,-96+Math.sin(a)*72);ctx.stroke();}}
+ else if(L.id==='peak'){ctx.fillStyle='#8d9db6';ctx.beginPath();
+  ctx.moveTo(-190,60);ctx.lineTo(0,-230);ctx.lineTo(190,60);ctx.fill();
+  ctx.fillStyle='#ffffff';ctx.beginPath();ctx.moveTo(-58,-158);ctx.lineTo(0,-230);ctx.lineTo(58,-158);
+  ctx.lineTo(26,-138);ctx.lineTo(0,-156);ctx.lineTo(-26,-138);ctx.fill();
+  ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(0,-238,9+Math.sin(t*3)*2,0,7);ctx.fill();}
+ else if(L.id==='falls'){ctx.fillStyle='#9db8c4';ctx.fillRect(-90,-150,180,150);
+  ctx.fillStyle='#bfefff';for(let i=0;i<5;i++){const x=-64+i*32;
+   ctx.fillRect(x,-146,17,146);ctx.fillStyle='#e8fbff';
+   ctx.fillRect(x+4,-146+((t*160+i*47)%120),6,34);ctx.fillStyle='#bfefff';}
+  ctx.fillStyle='#ffffffcc';ctx.beginPath();ctx.ellipse(0,8,110,24,0,0,7);ctx.fill();}
+ else if(L.id==='harbor'){ctx.fillStyle='#8a6239';ctx.fillRect(-150,-14,300,26);
+  for(let i=-3;i<=3;i++)ctx.fillRect(i*42-5,8,10,34);
+  for(const bx of[-92,70]){ctx.fillStyle='#b5523c';ctx.beginPath();
+   ctx.moveTo(bx-42,44);ctx.lineTo(bx+42,44);ctx.lineTo(bx+26,68);ctx.lineTo(bx-26,68);ctx.fill();
+   ctx.strokeStyle='#5a3a1a';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(bx,44);ctx.lineTo(bx,-42);ctx.stroke();
+   ctx.fillStyle='#fff8e7';ctx.beginPath();ctx.moveTo(bx,-42);ctx.lineTo(bx,30);ctx.lineTo(bx+36,30);ctx.fill();}}
+ else if(L.id==='ruin'){ctx.fillStyle='#cfc4ae';
+  for(let i=0;i<5;i++){const hgt=[86,128,58,112,76][i];ctx.fillRect(-110+i*48,-hgt,30,hgt);
+   ctx.fillRect(-116+i*48,-hgt-12,42,12);}
+  ctx.fillRect(-128,-142,256,18);ctx.fillStyle='#7fd4ff88';
+  ctx.beginPath();ctx.ellipse(0,16,150,30,0,0,7);ctx.fill();}
+ else if(L.id==='grove'){ctx.fillStyle='#2e5d43';ctx.beginPath();ctx.arc(0,-30,86,0,7);ctx.fill();
+  for(let i=0;i<26;i++){const a=t*.8+i*2.4,r=30+((i*37)%70);
+   ctx.fillStyle='#ffe97a';ctx.beginPath();
+   ctx.arc(Math.cos(a)*r,-30+Math.sin(a)*r*.7,3.4,0,7);ctx.fill();}}
+ else if(L.id==='village'){ctx.fillStyle='#8a6239';ctx.fillRect(-6,-92,12,92);
+  ctx.fillStyle='#ff8c42';ctx.beginPath();ctx.arc(0,-104,17+Math.sin(t*6)*3,0,7);ctx.fill();
+  ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(0,-104,9,0,7);ctx.fill();}
+ // name plate
+ ctx.font='700 15px system-ui';ctx.textAlign='center';
+ const label=L.icon+' '+L.name,wdt=ctx.measureText(label).width+22;
+ ctx.fillStyle='#0009';rr(-wdt/2,26,wdt,26,13);ctx.fill();
+ ctx.fillStyle=visited.has(L.id)?'#b8f1cc':'#fff';ctx.fillText(label,0,44);
+ ctx.restore();}
+function drawPerson(x,y,color,dir,walk,name){
+ ctx.fillStyle='#0004';ctx.beginPath();ctx.ellipse(x,y+16,15,6,0,0,7);ctx.fill();
+ const bob=Math.abs(Math.sin(walk))*3,leg=Math.sin(walk)*7;
+ ctx.strokeStyle='#33415c';ctx.lineWidth=7;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(x,y+2);ctx.lineTo(x-6+leg,y+17);
+ ctx.moveTo(x,y+2);ctx.lineTo(x+6-leg,y+17);ctx.stroke();
+ ctx.fillStyle=color;rr(x-12,y-20-bob,24,26,9);ctx.fill();
+ ctx.fillStyle='#f2c29b';ctx.beginPath();ctx.arc(x,y-30-bob,11,0,7);ctx.fill();
+ ctx.fillStyle='#4a2f1d';ctx.beginPath();ctx.arc(x,y-35-bob,11,Math.PI,0);ctx.fill();
+ ctx.fillStyle='#222';ctx.beginPath();ctx.arc(x+dir*4,y-29-bob,1.8,0,7);ctx.fill();
+ if(name){ctx.font='600 12px system-ui';ctx.textAlign='center';
+  ctx.fillStyle='#000a';const w=ctx.measureText(name).width+14;rr(x-w/2,y-66-bob,w,19,9);ctx.fill();
+  ctx.fillStyle='#fff';ctx.fillText(name,x,y-52-bob);}}
+function drawCart(t){ctx.save();ctx.translate(cart.x,cart.y);ctx.rotate(cart.angle);
+ ctx.fillStyle='#0004';ctx.beginPath();ctx.ellipse(0,16,42,13,0,0,7);ctx.fill();
+ ctx.fillStyle='#7a4a21';rr(-42,-18,84,36,12);ctx.fill();
+ ctx.fillStyle='#a9713d';rr(-42,-18,84,13,6);ctx.fill();
+ ctx.fillStyle='#ff8c42';ctx.beginPath();ctx.arc(-30,0,10+Math.sin(t*7)*2,0,7);ctx.fill();
+ ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(-30,0,5.5,0,7);ctx.fill();
+ ctx.fillStyle='#3b2a18';for(const wx of[-26,26])for(const wy of[-20,20]){
+  ctx.beginPath();ctx.arc(wx,wy,11,0,7);ctx.fill();
+  ctx.fillStyle='#c9a86a';ctx.beginPath();ctx.arc(wx,wy,4.5,0,7);ctx.fill();ctx.fillStyle='#3b2a18';}
+ ctx.restore();
+ if(!cart.riding){ctx.font='700 13px system-ui';ctx.textAlign='center';
+  ctx.fillStyle='#000a';rr(cart.x-86,cart.y-64,172,24,12);ctx.fill();
+  ctx.fillStyle='#ffd166';ctx.fillText('🛒 Ember Cart — press E',cart.x,cart.y-47);}}
+function drawShard(s,t){if(s.got)return;const bob=Math.sin(t*3+s.x)*5;
+ ctx.save();ctx.translate(s.x,s.y+bob);ctx.rotate(Math.sin(t*2+s.y)*.3);
+ ctx.shadowColor='#ffb347';ctx.shadowBlur=18;ctx.fillStyle='#ffb347';
+ ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(11,0);ctx.lineTo(0,17);ctx.lineTo(-11,0);ctx.fill();
+ ctx.fillStyle='#ffe9b0';ctx.beginPath();ctx.moveTo(0,-10);ctx.lineTo(6,0);ctx.lineTo(0,10);ctx.lineTo(-6,0);ctx.fill();
+ ctx.restore();}
+function drawMinimap(cam){const mw=bigMap?Math.min(W*.72,760):196,mh=mw*WORLD.h/WORLD.w;
+ const x=bigMap?(W-mw)/2:W-mw-14,y=bigMap?(H-mh)/2:H-mh-14,sx=mw/WORLD.w,sy=mh/WORLD.h;
+ ctx.fillStyle='#0b2a3add';rr(x-6,y-6,mw+12,mh+12,14);ctx.fill();
+ ctx.fillStyle='#79b473';rr(x,y,mw,mh,10);ctx.fill();
+ ctx.fillStyle='#3fa7c4';ctx.beginPath();ctx.ellipse(x+2350*sx,y+640*sy,300*sx,170*sy,0,0,7);ctx.fill();
+ ctx.strokeStyle='#c9a86a';ctx.lineWidth=2;
+ for(const r of roads){ctx.beginPath();ctx.moveTo(x+r[0]*sx,y+r[1]*sy);ctx.lineTo(x+r[2]*sx,y+r[3]*sy);ctx.stroke();}
+ ctx.font=(bigMap?'15px':'11px')+' system-ui';ctx.textAlign='center';
+ for(const L of landmarks){ctx.fillText(L.icon,x+L.x*sx,y+L.y*sy+4);
+  if(bigMap){ctx.fillStyle='#fff';ctx.font='600 12px system-ui';
+   ctx.fillText(L.name,x+L.x*sx,y+L.y*sy+20);ctx.font='15px system-ui';}}
+ const q=quests[qi],tg=q.target&&q.target();
+ if(tg){ctx.fillStyle='#ffd166';ctx.beginPath();
+  ctx.arc(x+tg.x*sx,y+tg.y*sy,6+Math.sin(performance.now()/200)*2,0,7);ctx.fill();}
+ ctx.fillStyle='#fff';ctx.strokeStyle='#ff8c42';ctx.lineWidth=3;
+ ctx.beginPath();ctx.arc(x+player.x*sx,y+player.y*sy,6,0,7);ctx.fill();ctx.stroke();
+ if(bigMap){ctx.fillStyle='#fff';ctx.font='700 16px system-ui';
+  ctx.fillText('Ember Coast — press M to close',W/2,y-18);}}
+
+// ---------- HUD ----------
+const questEl=document.getElementById('quest');let hudCache='';
+function updateHUD(){const q=quests[qi];
+ const html='<b>Quest '+(qi+1)+'/'+quests.length+': '+q.title+'</b><br>'+q.text+
+ '<br>🔶 Shards '+shardsGot+'/'+shards.length+' &nbsp; 🗺️ Landmarks '+visited.size+'/8'+
+ '<div id="bar"><div id="fill" style="width:'+Math.round(qi/(quests.length-1)*100)+'%"></div></div>';
+ if(html!==hudCache){questEl.innerHTML=html;hudCache=html;}}
+
+// ---------- main loop ----------
+let last=performance.now();
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;const t=now/1000;
+ // input vector
+ let ix=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0)+joy.x;
+ let iy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0)+joy.y;
+ const mag=Math.hypot(ix,iy);if(mag>1){ix/=mag;iy/=mag;}
+ const sprint=keys.shift||touchRun;
+ if(cart.riding){const sp=sprint?560:390;
+  if(mag>.1){cart.angle=Math.atan2(iy,ix);
+   cart.x+=ix*sp*dt;cart.y+=iy*sp*dt;player.walk+=dt*14;}
+  player.x=cart.x;player.y=cart.y;if(ix)player.dir=Math.sign(ix);}
+ else{const sp=player.speed*(sprint?1.55:1);
+  player.x+=ix*sp*dt;player.y+=iy*sp*dt;
+  if(mag>.1){player.walk+=dt*(sprint?15:11);if(ix)player.dir=Math.sign(ix);}}
+ player.x=Math.max(150,Math.min(WORLD.w-150,player.x));
+ player.y=Math.max(150,Math.min(WORLD.h-150,player.y));
+ cart.x=Math.max(150,Math.min(WORLD.w-150,cart.x));
+ cart.y=Math.max(150,Math.min(WORLD.h-150,cart.y));
+ // pickups & discovery
+ for(const s of shards)if(!s.got&&Math.hypot(player.x-s.x,player.y-s.y)<46){
+  s.got=true;shardsGot++;toast('🔶 Ember Shard collected! '+shardsGot+' / '+shards.length);}
+ for(const L of landmarks)if(!visited.has(L.id)&&near(L,170)){
+  visited.add(L.id);toast(L.icon+' Discovered: '+L.name+'  ('+visited.size+'/8)');}
+ // quest advance
+ if(qi<quests.length-1&&quests[qi].done()){qi++;
+  toast('✅ Quest complete! Next: '+quests[qi].title);}
+ const cam={x:Math.max(0,Math.min(WORLD.w-W,player.x-W/2)),
+            y:Math.max(0,Math.min(WORLD.h-H,player.y-H/2))};
+ if(WORLD.w<W)cam.x=(WORLD.w-W)/2;if(WORLD.h<H)cam.y=(WORLD.h-H)/2;
+ drawGround(cam);
+ ctx.save();ctx.translate(-cam.x,-cam.y);
+ // quest beacon
+ const q=quests[qi],tg=q.target&&q.target();
+ if(tg){const pulse=1+Math.sin(t*4)*.18;
+  ctx.strokeStyle='#ffd166';ctx.lineWidth=5;
+  ctx.beginPath();ctx.arc(tg.x,tg.y,54*pulse,0,7);ctx.stroke();
+  ctx.fillStyle='#ffd166';ctx.font='30px system-ui';ctx.textAlign='center';
+  ctx.fillText('▼',tg.x,tg.y-86+Math.sin(t*4)*8);
+  // guide arrow from player toward target when far
+  const d=Math.hypot(tg.x-player.x,tg.y-player.y);
+  if(d>420){const a=Math.atan2(tg.y-player.y,tg.x-player.x);
+   ctx.save();ctx.translate(player.x+Math.cos(a)*86,player.y+Math.sin(a)*86);ctx.rotate(a);
+   ctx.fillStyle='#ffd166dd';ctx.beginPath();ctx.moveTo(20,0);ctx.lineTo(-12,-13);ctx.lineTo(-12,13);ctx.fill();
+   ctx.restore();
+   ctx.font='700 14px system-ui';ctx.fillStyle='#fff';
+   ctx.fillText(Math.round(d/10)+'m',player.x+Math.cos(a)*86,player.y+Math.sin(a)*86-24);}}
+ // y-sorted world objects
+ const drawables=[];
+ for(const tr of trees)if(tr.x>cam.x-80&&tr.x<cam.x+W+80&&tr.y>cam.y-80&&tr.y<cam.y+H+80)
+  drawables.push({y:tr.y,f:()=>drawTree(tr)});
+ for(const r of rocks)drawables.push({y:r.y,f:()=>{
+  ctx.fillStyle='#8d99ae';ctx.beginPath();ctx.ellipse(r.x,r.y,20*r.s,14*r.s,0,0,7);ctx.fill();
+  ctx.fillStyle='#aeb8c6';ctx.beginPath();ctx.ellipse(r.x-6*r.s,r.y-6*r.s,11*r.s,8*r.s,0,0,7);ctx.fill();}});
+ for(const h of houses)drawables.push({y:h.y+30,f:()=>drawHouse(h)});
+ for(const L of landmarks)drawables.push({y:L.y+20,f:()=>drawLandmark(L,t)});
+ for(const s of shards)drawables.push({y:s.y,f:()=>drawShard(s,t)});
+ for(const n of npcs)drawables.push({y:n.y,f:()=>drawPerson(n.x,n.y+Math.sin(t*2+n.x)*2,n.color,1,0,n.name)});
+ drawables.push({y:cart.y+18,f:()=>drawCart(t)});
+ if(!cart.riding)drawables.push({y:player.y,f:()=>
+  drawPerson(player.x,player.y,'#ff8c42',player.dir,player.walk,'You')});
+ else drawables.push({y:cart.y+19,f:()=>
+  drawPerson(cart.x,cart.y-16,'#ff8c42',player.dir,0,'You')});
+ drawables.sort((a,b)=>a.y-b.y).forEach(d=>d.f());
+ ctx.restore();
+ // soft vignette + warm grade
+ const vg=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.42,W/2,H/2,Math.max(W,H)*.78);
+ vg.addColorStop(0,'rgba(255,190,90,0)');vg.addColorStop(1,'rgba(10,30,50,.34)');
+ ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+ drawMinimap(cam);updateHUD();
+ requestAnimationFrame(frame);}
+toast('Welcome to Ember Coast! Talk to Mara in the village. 🧭');
+requestAnimationFrame(frame);
+</script></body></html>
